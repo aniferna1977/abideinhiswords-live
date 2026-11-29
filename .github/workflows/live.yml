@@ -84,7 +84,10 @@ jobs:
           # after the welcome, at the keyframe in the quiet gap before the Sign of the Cross (videos/<name>.cut, seconds).
           F=""; D=$(TZ=Asia/Singapore date +%m%d)
           if [ -f "videos/feast-$D.mp4" ] && [ -f "videos/$N.cut" ]; then F="feast-$D.mp4"; echo "::notice::feast-day opening $F at $(cat videos/$N.cut) s"; fi
-          if [ -n "$C" ] || [ -n "$F" ]; then
+          # Novena day (council round 7, Anil 29 Nov 2026): videos/novena-MMDD.mp4 (Anil's voice, "Day N of 9") is played
+          # straight after the Rosary and before the closing intentions card. Same encoding, joined with -c copy.
+          NV=""; if [ -f "videos/novena-$D.mp4" ]; then NV="novena-$D.mp4"; echo "::notice::novena $NV after the Rosary"; fi
+          if [ -n "$C" ] || [ -n "$F" ] || [ -n "$NV" ]; then
             : > videos/today.txt
             [ -n "$C" ] && printf "file '%s'\n" "$C" >> videos/today.txt
             if [ -n "$F" ]; then
@@ -93,6 +96,7 @@ jobs:
             else
               printf "file '%s'\n" "$N.mp4" >> videos/today.txt
             fi
+            [ -n "$NV" ] && printf "file '%s'\n" "$NV" >> videos/today.txt
             [ -n "$C" ] && printf "file '%s'\n" "$C" >> videos/today.txt
             V=videos/today.txt; echo "CONCAT=1" >> $GITHUB_ENV
           fi

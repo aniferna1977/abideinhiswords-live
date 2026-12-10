@@ -1,0 +1,131 @@
+name: Facebook live Rosary
+# Vertical (9:16) pray-along Rosary as a scheduled live on the Facebook Page, the same way as the YouTube live (Anil 10 Dec
+# 2026: "same like YouTube we should have scheduled live, manually I cannot promise").
+# - Creates the Page's scheduled broadcast for 20:00 SGT through the Graph API (followers see it coming and can set a
+#   reminder), waits, streams the day's vertical video to it, then ends the broadcast.
+# - Token: secret FB_PAGE_TOKEN (system user "Rosary Uploader", set by Anil). Never printed: masked on first use.
+# - Videos: release "fb-vertical" assets <set>-vertical.mp4 and intentions_vertical.mp4 (rendered in the private repo with
+#   scripts/make_rosary_vertical.py and make_intentions_card.py --vertical; release assets keep ~0.5 GB files out of git).
+# - mode=test makes an UNPUBLISHED broadcast that only Page admins can see (for checking on a phone); nothing goes public.
+# - The daily schedule runs only while repository variable FB_DAILY_LIVE is 'true' (off until Anil OKs the first session).
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "test (unpublished, admins only) | public (scheduled on the Page)"
+        default: "test"
+      mset:
+        description: "joyful | sorrowful | glorious | luminous | auto (by day of the week)"
+        default: "auto"
+      test_minutes:
+        description: "Stream only the first N minutes (0 = the whole Rosary)"
+        default: "3"
+      start_sgt:
+        description: "Start at this SGT time today (HH:MM), or blank to start now"
+        default: ""
+  schedule:   # same spread of starts as live.yml (GitHub delays scheduled runs); later arrivals queue and skip themselves
+    - cron: "7 8 * * *"     # 16:07 SGT
+    - cron: "45 8 * * *"    # 16:45 SGT
+    - cron: "13 9 * * *"    # 17:13 SGT
+    - cron: "52 9 * * *"    # 17:52 SGT
+    - cron: "30 10 * * *"   # 18:30 SGT
+    - cron: "7 11 * * *"    # 19:07 SGT
+concurrency: {group: fb-live-rosary, cancel-in-progress: false}
+permissions:
+  contents: read
+jobs:
+  live:
+    if: github.event_name == 'workflow_dispatch' || vars.FB_DAILY_LIVE == 'true'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 300
+    env:
+      MODE: ${{ github.event_name == 'schedule' && 'public' || github.event.inputs.mode }}
+      MSET: ${{ github.event.inputs.mset || 'auto' }}
+      TEST_MIN: ${{ github.event_name == 'schedule' && '0' || github.event.inputs.test_minutes }}
+      START: ${{ github.event_name == 'schedule' && '20:00' || github.event.inputs.start_sgt }}
+      TOKEN: ${{ secrets.FB_PAGE_TOKEN }}
+      PAGE_ID: "1061615950378352"
+      G: https://graph.facebook.com/v21.0
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check
+        run: |
+          echo "::add-mask::$TOKEN"
+          H=$(TZ=Asia/Singapore date +%H%M)
+          if [ "${{ github.event_name }}" = "schedule" ] && { [ "$H" -gt 1955 ] || [ "$H" -lt 1600 ]; }; then
+            echo "::notice::scheduled run at $H SGT is outside 16:00-19:55 - skipped"; echo "SKIP=1" >> $GITHUB_ENV; exit 0; fi
+          [ -n "$TOKEN" ] || { echo "::error::secret FB_PAGE_TOKEN is not set"; exit 1; }
+          case "$MODE" in test|public) ;; *) echo "::error::mode must be test or public"; exit 1;; esac
+          if [ "$MSET" = "auto" ]; then
+            case "$(TZ=Asia/Singapore date +%u)" in 1|6) MSET=joyful;; 2|5) MSET=sorrowful;; 3|7) MSET=glorious;; 4) MSET=luminous;; esac
+            case "$(TZ=Asia/Singapore date +%m%d)" in 1225|0101) MSET=joyful;; esac
+          fi
+          echo "MSET=$MSET" >> $GITHUB_ENV
+          PT=$(curl -s "$G/$PAGE_ID?fields=access_token" -H "Authorization: Bearer $TOKEN" | jq -r '.access_token // empty')
+          [ -n "$PT" ] || { echo "::error::could not get the Page token"; exit 1; }
+          echo "::add-mask::$PT"; echo "PT=$PT" >> $GITHUB_ENV
+          echo "::notice::$MODE | $MSET | start ${START:-now} | test minutes ${TEST_MIN:-0}"
+      - name: Get the videos
+        if: env.SKIP != '1'
+        run: |
+          mkdir -p v && gh release download fb-vertical -R "$GITHUB_REPOSITORY" -D v -p "$MSET-vertical.mp4" -p "intentions_vertical.mp4"
+          (cd v && gh release download fb-vertical -R "$GITHUB_REPOSITORY" -p "$MSET-vertical.sha256" -O - | sha256sum -c) \
+            || { echo "::error::$MSET-vertical.mp4 is damaged"; exit 1; }
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null
+          # names card, Rosary, names card - same encoding, joined without re-encoding
+          printf "file 'intentions_vertical.mp4'\nfile '%s-vertical.mp4'\nfile 'intentions_vertical.mp4'\n" "$MSET" > v/today.txt
+          ffmpeg -hide_banner -loglevel error -f concat -safe 0 -i v/today.txt -c copy -movflags +faststart v/today.mp4
+          echo "::notice::today.mp4 $(ffprobe -v error -show_entries format=duration -of csv=p=0 v/today.mp4) s"
+      - name: Create the broadcast
+        if: env.SKIP != '1'
+        run: |
+          T=$(TZ=Asia/Singapore date -d "${START:-now}" +%s)
+          NAME=$(echo "$MSET" | sed 's/./\U&/')
+          TITLE="Pray the Rosary with us tonight | The $NAME Mysteries"
+          DESC="Join us at 8 PM Singapore time to pray the Holy Rosary together. Type your prayer intentions in the comments and we will hold them before Our Lady. 🙏"
+          if [ "$MODE" = "public" ]; then
+            # reuse today's scheduled broadcast if an earlier run already made it
+            ID=$(curl -s -G "$G/$PAGE_ID/live_videos" --data-urlencode 'broadcast_status=["SCHEDULED_UNPUBLISHED"]' \
+                 -d fields=id,planned_start_time -H "Authorization: Bearer $PT" \
+                 | jq -r --arg d "$(TZ=Asia/Singapore date +%Y-%m-%d)" '[.data[]? | select((.planned_start_time // "") | startswith($d))][0].id // empty')
+            if [ -z "$ID" ]; then
+              R=$(curl -s -X POST "$G/$PAGE_ID/live_videos" -H "Authorization: Bearer $PT" -d status=SCHEDULED_UNPUBLISHED \
+                  -d planned_start_time=$T --data-urlencode "title=$TITLE" --data-urlencode "description=$DESC")
+              ID=$(echo "$R" | jq -r '.id // empty'); [ -n "$ID" ] || { echo "::error::$(echo "$R" | jq -c .error)"; exit 1; }
+            fi
+          else
+            R=$(curl -s -X POST "$G/$PAGE_ID/live_videos" -H "Authorization: Bearer $PT" -d status=UNPUBLISHED \
+                --data-urlencode "title=TEST (admins only) - $TITLE" --data-urlencode "description=$DESC")
+            ID=$(echo "$R" | jq -r '.id // empty'); [ -n "$ID" ] || { echo "::error::$(echo "$R" | jq -c .error)"; exit 1; }
+          fi
+          URL=$(curl -s "$G/$ID?fields=secure_stream_url" -H "Authorization: Bearer $PT" | jq -r '.secure_stream_url // empty')
+          [ -n "$URL" ] || { echo "::error::no stream URL for broadcast $ID"; exit 1; }
+          echo "::add-mask::$URL"; echo "URL=$URL" >> $GITHUB_ENV; echo "ID=$ID" >> $GITHUB_ENV
+          echo "::notice::broadcast $ID ($MODE)"
+      - name: Wait for the start time
+        if: env.SKIP != '1' && env.START != ''
+        run: |
+          # stream data may arrive before the start (Facebook shows it as a preview); begin 60 s early so the start is clean
+          T=$(( $(TZ=Asia/Singapore date -d "$START" +%s) - 60 )); N=$(date +%s)
+          if [ "$T" -gt "$N" ]; then echo "::notice::waiting $((T-N)) s"; sleep $((T-N)); fi
+      - name: Stream to Facebook
+        if: env.SKIP != '1'
+        run: |
+          V=v/today.mp4; TOTAL=$(ffprobe -v error -i "$V" -show_entries format=duration -of csv=p=0); TOTAL=${TOTAL%.*}
+          [ "${TEST_MIN:-0}" != "0" ] && TOTAL=$((TEST_MIN*60))
+          ( sleep 60; curl -s -X POST "$G/$ID" -H "Authorization: Bearer $PT" -d status=LIVE_NOW | jq -c '{success,error:.error.message}' ) &
+          echo "::notice::streaming started $(TZ=Asia/Singapore date '+%H:%M:%S SGT')"
+          POS=0; TRY=0
+          while :; do
+            T0=$(date +%s); IN=(-i "$V"); [ "$POS" -gt 0 ] && IN=(-ss "$POS" -i "$V")
+            if ffmpeg -hide_banner -loglevel warning -re "${IN[@]}" -t $((TOTAL-POS)) -c copy -f flv "$URL"; then break; fi
+            POS=$((POS + $(date +%s) - T0 - 5)); [ "$POS" -lt 0 ] && POS=0; TRY=$((TRY+1))
+            if [ $((TOTAL - POS)) -lt 30 ] || [ "$TRY" -gt 6 ]; then echo "::warning::stopped at ${POS}s of ${TOTAL}s"; break; fi
+            echo "::warning::connection dropped - reconnect $TRY at ${POS}s"; sleep 3
+          done
+          echo "::notice::streaming finished $(TZ=Asia/Singapore date '+%H:%M:%S SGT')"
+      - name: End the broadcast
+        if: always() && env.ID != ''
+        run: |
+          curl -s -X POST "$G/$ID" -H "Authorization: Bearer $PT" -d end_live_video=true | jq -c '{id,error:.error.message}'
+          curl -s "$G/$ID?fields=status,permalink_url" -H "Authorization: Bearer $PT" | jq -c '{status,permalink_url}'

@@ -1,0 +1,19 @@
+# Read-only: shows whether a Page video / live broadcast is published (visible to the public). Token never printed.
+name: fb_video_check
+on:
+  workflow_dispatch:
+    inputs:
+      live_id: {description: "LiveVideo id", default: ""}
+      video_id: {description: "Video id", default: ""}
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - env: {TOKEN: "${{ secrets.FB_PAGE_TOKEN }}", PAGE_ID: "1061615950378352", G: "https://graph.facebook.com/v21.0"}
+        run: |
+          echo "::add-mask::$TOKEN"
+          PT=$(curl -s "$G/$PAGE_ID?fields=access_token" -H "Authorization: Bearer $TOKEN" | jq -r '.access_token // empty'); echo "::add-mask::$PT"
+          L="${{ github.event.inputs.live_id }}"; V="${{ github.event.inputs.video_id }}"
+          [ -n "$L" ] && curl -s "$G/$L?fields=status,title,permalink_url,video{id,published,privacy}" -H "Authorization: Bearer $PT" | jq -c .
+          [ -n "$V" ] && curl -s "$G/$V?fields=published,privacy,title,permalink_url" -H "Authorization: Bearer $PT" | jq -c .
+          true

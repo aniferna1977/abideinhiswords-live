@@ -137,12 +137,9 @@ jobs:
           if [ "$MODE" = "public" ]; then
             ( sleep 60; curl -s -X POST "$G/$ID" -H "Authorization: Bearer $PT" -d status=LIVE_NOW | jq -c '{success,error:.error.message}' ) &
           fi
-          # the honest pinned-comment text (council round 11; Anil 10 Dec: "we", not "Anil") - posted by the Page on the video;
-          # pinning is not in the API, so the morning check pins it in Business Suite if needed
-          ( sleep 90; VID=$(curl -s "$G/$ID?fields=video" -H "Authorization: Bearer $PT" | jq -r '.video.id // empty')
-            [ -n "$VID" ] && curl -s -X POST "$G/$VID/comments" -H "Authorization: Bearer $PT" \
-              --data-urlencode "message=This Rosary is recorded. Names posted here are prayed in tomorrow's Rosary. We never ask for money or DMs. 🙏" \
-              | jq -c '{comment:.id,error:.error.message}' ) &
+          # the pinned comment ("This Rosary is recorded. Names posted here are prayed in tomorrow's Rosary. We never ask for
+          # money or DMs.") cannot be posted through the API (needs pages_read_user_content / App Review, checked 10 Dec):
+          # Claude posts and pins it in Business Suite during the evening check; the same line leads the description.
           echo "::notice::streaming started $(TZ=Asia/Singapore date '+%H:%M:%S SGT')"
           POS=0; TRY=0
           while :; do

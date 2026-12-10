@@ -4,8 +4,8 @@ name: Facebook live Rosary
 # - Creates the Page's scheduled broadcast for 20:00 SGT through the Graph API (followers see it coming and can set a
 #   reminder), waits, streams the day's vertical video to it, then ends the broadcast.
 # - Token: secret FB_PAGE_TOKEN (system user "Rosary Uploader", set by Anil). Never printed: masked on first use.
-# - Videos: release "fb-vertical" assets <set>-vertical.mp4 and intentions_vertical.mp4 (rendered in the private repo with
-#   scripts/make_rosary_vertical.py and make_intentions_card.py --vertical; release assets keep ~0.5 GB files out of git).
+# - Videos: videos/fb/<set>-vertical.mp4.part00.. + <set>-vertical.sha256, and videos/fb/intentions_vertical.mp4 (rendered in
+#   the private repo with scripts/make_rosary_vertical.py and make_intentions_card.py --vertical; 1400k, ~320 MB a set).
 # - mode=test makes an UNPUBLISHED broadcast that only Page admins can see (for checking on a phone); nothing goes public.
 # - The daily schedule runs only while repository variable FB_DAILY_LIVE is 'true' (off until Anil OKs the first session).
 on:
@@ -46,7 +46,6 @@ jobs:
       TOKEN: ${{ secrets.FB_PAGE_TOKEN }}
       PAGE_ID: "1061615950378352"
       G: https://graph.facebook.com/v21.0
-      GH_TOKEN: ${{ github.token }}
     steps:
       - name: Check
         run: |
@@ -65,12 +64,16 @@ jobs:
           [ -n "$PT" ] || { echo "::error::could not get the Page token"; exit 1; }
           echo "::add-mask::$PT"; echo "PT=$PT" >> $GITHUB_ENV
           echo "::notice::$MODE | $MSET | start ${START:-now} | test minutes ${TEST_MIN:-0}"
+      - uses: actions/checkout@v5
+        if: env.SKIP != '1'
+        with: {sparse-checkout: "videos/fb", lfs: false}
       - name: Get the videos
         if: env.SKIP != '1'
         run: |
-          mkdir -p v && gh release download fb-vertical -R "$GITHUB_REPOSITORY" -D v -p "$MSET-vertical.mp4" -p "intentions_vertical.mp4"
-          (cd v && gh release download fb-vertical -R "$GITHUB_REPOSITORY" -p "$MSET-vertical.sha256" -O - | sha256sum -c) \
-            || { echo "::error::$MSET-vertical.mp4 is damaged"; exit 1; }
+          mkdir -p v && cat videos/fb/$MSET-vertical.mp4.part* > v/$MSET-vertical.mp4 \
+            || { echo "::error::no vertical video for $MSET in videos/fb/"; exit 1; }
+          (cd v && sha256sum -c ../videos/fb/$MSET-vertical.sha256) || { echo "::error::$MSET-vertical.mp4 is damaged"; exit 1; }
+          cp videos/fb/intentions_vertical.mp4 v/
           sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null
           # names card, Rosary, names card - same encoding, joined without re-encoding
           printf "file 'intentions_vertical.mp4'\nfile '%s-vertical.mp4'\nfile 'intentions_vertical.mp4'\n" "$MSET" > v/today.txt

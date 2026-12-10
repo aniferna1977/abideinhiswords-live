@@ -7,8 +7,8 @@ name: Facebook live Rosary
 # - Videos: videos/fb/<set>-vertical.mp4.part00.. + <set>-vertical.sha256, and videos/fb/intentions_vertical.mp4 (rendered in
 #   the private repo with scripts/make_rosary_vertical.py and make_intentions_card.py --vertical; 1400k, ~320 MB a set).
 # - mode=test makes an UNPUBLISHED broadcast that only Page admins can see (for checking on a phone); nothing goes public.
-# - The daily schedule runs only while repository variable FB_DAILY_LIVE is 'true' (Anil OK'd 10 Dec: public from Sun 13 Dec
-#   if the private dry runs of 11 + 12 Dec are clean - council round 11).
+# - The daily schedule runs only from the date in env FB_DAILY_FROM (Anil OK'd 10 Dec: public from Sun 13 Dec if the private
+#   dry runs of 11 + 12 Dec are clean - council round 11).
 on:
   workflow_dispatch:
     inputs:
@@ -36,7 +36,6 @@ permissions:
   contents: read
 jobs:
   live:
-    if: github.event_name == 'workflow_dispatch' || vars.FB_DAILY_LIVE == 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 300
     env:
@@ -46,12 +45,17 @@ jobs:
       START: ${{ github.event_name == 'schedule' && '20:00' || github.event.inputs.start_sgt }}
       TOKEN: ${{ secrets.FB_PAGE_TOKEN }}
       PAGE_ID: "1061615950378352"
+      # DAILY SWITCH (repository variables cannot be set from Claude's session): scheduled runs go ahead only on or after
+      # this SGT date; "" = off. Kill switch (council round 11): set it back to "" on any Page warning or Reels drop.
+      FB_DAILY_FROM: ""
       G: https://graph.facebook.com/v21.0
     steps:
       - name: Check
         run: |
           echo "::add-mask::$TOKEN"
           H=$(TZ=Asia/Singapore date +%H%M)
+          if [ "${{ github.event_name }}" = "schedule" ] && { [ -z "$FB_DAILY_FROM" ] || [ "$(TZ=Asia/Singapore date +%F)" \< "$FB_DAILY_FROM" ]; }; then
+            echo "::notice::daily Facebook live is off (FB_DAILY_FROM='$FB_DAILY_FROM') - skipped"; echo "SKIP=1" >> $GITHUB_ENV; exit 0; fi
           if [ "${{ github.event_name }}" = "schedule" ] && { [ "$H" -gt 1955 ] || [ "$H" -lt 1600 ]; }; then
             echo "::notice::scheduled run at $H SGT is outside 16:00-19:55 - skipped"; echo "SKIP=1" >> $GITHUB_ENV; exit 0; fi
           [ -n "$TOKEN" ] || { echo "::error::secret FB_PAGE_TOKEN is not set"; exit 1; }

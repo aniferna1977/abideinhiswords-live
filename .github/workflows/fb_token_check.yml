@@ -1,0 +1,29 @@
+# Checks the Facebook Page token (secret FB_PAGE_TOKEN, a system-user token Anil created on 10 Dec 2026) without
+# printing it: shows which Page it can act for and which permissions it carries. Read-only - nothing is posted.
+name: fb_token_check
+on:
+  workflow_dispatch:
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check token
+        env:
+          TOKEN: ${{ secrets.FB_PAGE_TOKEN }}
+          PAGE_ID: "1061615950378352"
+        run: |
+          set -u
+          [ -n "$TOKEN" ] || { echo "::error::secret FB_PAGE_TOKEN is not set"; exit 1; }
+          echo "::add-mask::$TOKEN"
+          G=https://graph.facebook.com/v21.0
+          echo "== token owner"
+          curl -s "$G/me?fields=id,name" -H "Authorization: Bearer $TOKEN" | jq -c '{id,name,error:.error.message}'
+          echo "== permissions"
+          curl -s "$G/me/permissions" -H "Authorization: Bearer $TOKEN" | jq -c '[.data[]? | select(.status=="granted") | .permission], .error.message'
+          echo "== pages this token can manage"
+          curl -s "$G/me/accounts?fields=id,name,tasks" -H "Authorization: Bearer $TOKEN" | jq -c '[.data[]? | {id,name,tasks}], .error.message'
+          echo "== page access (token itself never printed)"
+          PT=$(curl -s "$G/$PAGE_ID?fields=access_token" -H "Authorization: Bearer $TOKEN" | jq -r '.access_token // empty')
+          if [ -n "$PT" ]; then echo "::add-mask::$PT"; echo "page token obtained: yes"; \
+            curl -s "$G/$PAGE_ID?fields=name,fan_count,followers_count" -H "Authorization: Bearer $PT" | jq -c '{name,fan_count,followers_count,error:.error.message}'; \
+          else echo "page token obtained: NO"; fi

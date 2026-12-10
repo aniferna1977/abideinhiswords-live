@@ -7,7 +7,8 @@ name: Facebook live Rosary
 # - Videos: videos/fb/<set>-vertical.mp4.part00.. + <set>-vertical.sha256, and videos/fb/intentions_vertical.mp4 (rendered in
 #   the private repo with scripts/make_rosary_vertical.py and make_intentions_card.py --vertical; 1400k, ~320 MB a set).
 # - mode=test makes an UNPUBLISHED broadcast that only Page admins can see (for checking on a phone); nothing goes public.
-# - The daily schedule runs only while repository variable FB_DAILY_LIVE is 'true' (off until Anil OKs the first session).
+# - The daily schedule runs only while repository variable FB_DAILY_LIVE is 'true' (Anil OK'd 10 Dec: public from Sun 13 Dec
+#   if the private dry runs of 11 + 12 Dec are clean - council round 11).
 on:
   workflow_dispatch:
     inputs:
@@ -84,8 +85,10 @@ jobs:
         run: |
           T=$(TZ=Asia/Singapore date -d "${START:-now}" +%s)
           NAME=$(echo "$MSET" | sed 's/./\U&/')
-          TITLE="Pray the Rosary with us tonight | The $NAME Mysteries"
-          DESC="Join us at 8 PM Singapore time to pray the Holy Rosary together. Type your prayer intentions in the comments and we will hold them before Our Lady. 🙏"
+          # honest label (council round 11, 10 Dec 2026): it is a recording, not a person on camera
+          TITLE="Pray the Holy Rosary with us – 8 PM SGT (recorded pray-along) | The $NAME Mysteries"
+          DESC="Recorded pray-along Rosary with every prayer on screen. 8 PM Singapore / Manila · 7 AM New York · 1 PM Lagos · 3 PM Nairobi. Write a first name in the comments and we'll pray for them by name in tomorrow's Rosary. We never ask for money or DMs. 🙏"
+          echo "TITLE=$TITLE" >> $GITHUB_ENV
           if [ "$MODE" = "public" ]; then
             # reuse today's scheduled broadcast if an earlier run already made it
             ID=$(curl -s -G "$G/$PAGE_ID/live_videos" --data-urlencode 'broadcast_status=["SCHEDULED_UNPUBLISHED"]' \
@@ -105,6 +108,19 @@ jobs:
           [ -n "$URL" ] || { echo "::error::no stream URL for broadcast $ID"; exit 1; }
           echo "::add-mask::$URL"; echo "URL=$URL" >> $GITHUB_ENV; echo "ID=$ID" >> $GITHUB_ENV
           echo "::notice::broadcast $ID ($MODE)"
+      - name: Pre-flight check
+        if: env.SKIP != '1'
+        run: |
+          # council round 11: refuse to stream unless the broadcast is ours, still unpublished/scheduled as intended, and
+          # carries the expected title. The End step closes the broadcast if this fails.
+          B=$(curl -s "$G/$ID?fields=status,title,from" -H "Authorization: Bearer $PT")
+          ST=$(echo "$B" | jq -r '.status // empty'); TI=$(echo "$B" | jq -r '.title // empty'); FR=$(echo "$B" | jq -r '.from.id // empty')
+          WANT=SCHEDULED_UNPUBLISHED; EXP="$TITLE"; [ "$MODE" = "test" ] && { WANT=UNPUBLISHED; EXP="TEST (admins only) - $TITLE"; }
+          echo "status=$ST from=$FR title=$TI"
+          [ "$ST" = "$WANT" ] || { echo "::error::pre-flight: status $ST, expected $WANT"; exit 1; }
+          [ -z "$FR" ] || [ "$FR" = "$PAGE_ID" ] || { echo "::error::pre-flight: broadcast not owned by the Page ($FR)"; exit 1; }
+          [ "$TI" = "$EXP" ] || { echo "::error::pre-flight: title mismatch"; exit 1; }
+          echo "::notice::pre-flight OK ($MODE, $MSET)"
       - name: Wait for the start time
         if: env.SKIP != '1' && env.START != ''
         run: |
@@ -121,6 +137,12 @@ jobs:
           if [ "$MODE" = "public" ]; then
             ( sleep 60; curl -s -X POST "$G/$ID" -H "Authorization: Bearer $PT" -d status=LIVE_NOW | jq -c '{success,error:.error.message}' ) &
           fi
+          # the honest pinned-comment text (council round 11; Anil 10 Dec: "we", not "Anil") - posted by the Page on the video;
+          # pinning is not in the API, so the morning check pins it in Business Suite if needed
+          ( sleep 90; VID=$(curl -s "$G/$ID?fields=video" -H "Authorization: Bearer $PT" | jq -r '.video.id // empty')
+            [ -n "$VID" ] && curl -s -X POST "$G/$VID/comments" -H "Authorization: Bearer $PT" \
+              --data-urlencode "message=This Rosary is recorded. Names posted here are prayed in tomorrow's Rosary. We never ask for money or DMs. 🙏" \
+              | jq -c '{comment:.id,error:.error.message}' ) &
           echo "::notice::streaming started $(TZ=Asia/Singapore date '+%H:%M:%S SGT')"
           POS=0; TRY=0
           while :; do

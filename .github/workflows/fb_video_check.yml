@@ -1,10 +1,12 @@
-# Read-only: shows whether a Page video / live broadcast is published (visible to the public). Token never printed.
+# Shows whether a Page video / live broadcast is published (visible to the public). Token never printed.
+# unpublish=yes hides the video (published=false; reversible, nothing deleted) - only with Anil's OK for that video.
 name: fb_video_check
 on:
   workflow_dispatch:
     inputs:
       live_id: {description: "LiveVideo id", default: ""}
       video_id: {description: "Video id", default: ""}
+      unpublish: {description: "yes = unpublish video_id (Anil's OK needed)", default: "no"}
 jobs:
   check:
     runs-on: ubuntu-latest
@@ -15,5 +17,7 @@ jobs:
           PT=$(curl -s "$G/$PAGE_ID?fields=access_token" -H "Authorization: Bearer $TOKEN" | jq -r '.access_token // empty'); echo "::add-mask::$PT"
           L="${{ github.event.inputs.live_id }}"; V="${{ github.event.inputs.video_id }}"
           [ -n "$L" ] && curl -s "$G/$L?fields=status,title,permalink_url,video{id,published,privacy}" -H "Authorization: Bearer $PT" | jq -c .
+          if [ -n "$V" ] && [ "${{ github.event.inputs.unpublish }}" = "yes" ]; then
+            curl -s -X POST "$G/$V" -H "Authorization: Bearer $PT" -d published=false | jq -c .; fi
           [ -n "$V" ] && curl -s "$G/$V?fields=published,privacy,title,permalink_url" -H "Authorization: Bearer $PT" | jq -c .
           true

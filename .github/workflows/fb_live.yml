@@ -116,7 +116,11 @@ jobs:
         run: |
           V=v/today.mp4; TOTAL=$(ffprobe -v error -i "$V" -show_entries format=duration -of csv=p=0); TOTAL=${TOTAL%.*}
           [ "${TEST_MIN:-0}" != "0" ] && TOTAL=$((TEST_MIN*60))
-          ( sleep 60; curl -s -X POST "$G/$ID" -H "Authorization: Bearer $PT" -d status=LIVE_NOW | jq -c '{success,error:.error.message}' ) &
+          # public only: a scheduled broadcast is moved to live at the start. NEVER in test mode - on 10 Dec 2026 LIVE_NOW
+          # published the admins-only test to everyone.
+          if [ "$MODE" = "public" ]; then
+            ( sleep 60; curl -s -X POST "$G/$ID" -H "Authorization: Bearer $PT" -d status=LIVE_NOW | jq -c '{success,error:.error.message}' ) &
+          fi
           echo "::notice::streaming started $(TZ=Asia/Singapore date '+%H:%M:%S SGT')"
           POS=0; TRY=0
           while :; do
@@ -131,4 +135,10 @@ jobs:
         if: always() && env.ID != ''
         run: |
           curl -s -X POST "$G/$ID" -H "Authorization: Bearer $PT" -d end_live_video=true | jq -c '{id,error:.error.message}'
-          curl -s "$G/$ID?fields=status,permalink_url" -H "Authorization: Bearer $PT" | jq -c '{status,permalink_url}'
+          curl -s "$G/$ID?fields=status,permalink_url,video" -H "Authorization: Bearer $PT" | jq -c '{status,permalink_url,video:.video.id}'
+          # a test must never end up public: check the recording and stop with an error if it is
+          if [ "$MODE" = "test" ]; then
+            VID=$(curl -s "$G/$ID?fields=video" -H "Authorization: Bearer $PT" | jq -r '.video.id // empty')
+            P=$(curl -s "$G/$VID?fields=published" -H "Authorization: Bearer $PT" | jq -r '.published')
+            echo "test recording $VID published=$P"; [ "$P" != "true" ] || { echo "::error::the test recording is PUBLIC"; exit 1; }
+          fi

@@ -47,7 +47,7 @@ jobs:
       PAGE_ID: "1061615950378352"
       # DAILY SWITCH (repository variables cannot be set from Claude's session): scheduled runs go ahead only on or after
       # this SGT date; "" = off. Kill switch (council round 11): set it back to "" on any Page warning or Reels drop.
-      FB_DAILY_FROM: ""
+      FB_DAILY_FROM: "2026-12-13"
       G: https://graph.facebook.com/v21.0
     steps:
       - name: Check

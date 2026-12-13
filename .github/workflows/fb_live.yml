@@ -94,15 +94,12 @@ jobs:
           DESC="Recorded pray-along Rosary with every prayer on screen. 8 PM Singapore / Manila · 7 AM New York · 1 PM Lagos · 3 PM Nairobi. Write a first name in the comments and we'll pray for them by name in tomorrow's Rosary. We never ask for money or DMs. 🙏"
           echo "TITLE=$TITLE" >> $GITHUB_ENV
           if [ "$MODE" = "public" ]; then
-            # reuse today's scheduled broadcast if an earlier run already made it
-            ID=$(curl -s -G "$G/$PAGE_ID/live_videos" --data-urlencode 'broadcast_status=["SCHEDULED_UNPUBLISHED"]' \
-                 -d fields=id,planned_start_time -H "Authorization: Bearer $PT" \
-                 | jq -r --arg d "$(TZ=Asia/Singapore date +%Y-%m-%d)" '[.data[]? | select((.planned_start_time // "") | startswith($d))][0].id // empty')
-            if [ -z "$ID" ]; then
-              R=$(curl -s -X POST "$G/$PAGE_ID/live_videos" -H "Authorization: Bearer $PT" -d status=SCHEDULED_UNPUBLISHED \
-                  -d planned_start_time=$T --data-urlencode "title=$TITLE" --data-urlencode "description=$DESC")
-              ID=$(echo "$R" | jq -r '.id // empty'); [ -n "$ID" ] || { echo "::error::$(echo "$R" | jq -c .error)"; exit 1; }
-            fi
+            # 13 Dec 2026: SCHEDULED_UNPUBLISHED is refused for our app ("(#3) Application does not have the capability"),
+            # so public mode makes an UNPUBLISHED broadcast with the public title; LIVE_NOW (Stream step, 60 s in) publishes it
+            # to everyone (proven by accident on 10 Dec). No follower reminder until the scheduled-live capability is sorted.
+            R=$(curl -s -X POST "$G/$PAGE_ID/live_videos" -H "Authorization: Bearer $PT" -d status=UNPUBLISHED \
+                --data-urlencode "title=$TITLE" --data-urlencode "description=$DESC")
+            ID=$(echo "$R" | jq -r '.id // empty'); [ -n "$ID" ] || { echo "::error::$(echo "$R" | jq -c .error)"; exit 1; }
           else
             R=$(curl -s -X POST "$G/$PAGE_ID/live_videos" -H "Authorization: Bearer $PT" -d status=UNPUBLISHED \
                 --data-urlencode "title=TEST (admins only) - $TITLE" --data-urlencode "description=$DESC")
@@ -119,7 +116,7 @@ jobs:
           # carries the expected title. The End step closes the broadcast if this fails.
           B=$(curl -s "$G/$ID?fields=status,title,from" -H "Authorization: Bearer $PT")
           ST=$(echo "$B" | jq -r '.status // empty'); TI=$(echo "$B" | jq -r '.title // empty'); FR=$(echo "$B" | jq -r '.from.id // empty')
-          WANT=SCHEDULED_UNPUBLISHED; EXP="$TITLE"; [ "$MODE" = "test" ] && { WANT=UNPUBLISHED; EXP="TEST (admins only) - $TITLE"; }
+          WANT=UNPUBLISHED; EXP="$TITLE"; [ "$MODE" = "test" ] && { WANT=UNPUBLISHED; EXP="TEST (admins only) - $TITLE"; }
           echo "status=$ST from=$FR title=$TI"
           [ "$ST" = "$WANT" ] || { echo "::error::pre-flight: status $ST, expected $WANT"; exit 1; }
           [ -z "$FR" ] || [ "$FR" = "$PAGE_ID" ] || { echo "::error::pre-flight: broadcast not owned by the Page ($FR)"; exit 1; }

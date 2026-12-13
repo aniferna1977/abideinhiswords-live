@@ -94,7 +94,10 @@ jobs:
           # Novena day (council round 7, Anil 29 Nov 2026): videos/novena-MMDD.mp4 (Anil's voice, "Day N of 9") is played
           # straight after the Rosary and before the closing intentions card. Same encoding, joined with -c copy.
           NV=""; if [ -f "videos/novena-$D.mp4" ]; then NV="novena-$D.mp4"; echo "::notice::novena $NV after the Rosary"; fi
-          if [ -n "$C" ] || [ -n "$F" ] || [ -n "$NV" ]; then
+          # Gentle closing card (council 14 Dec 2026, Anil: yes): Christmas Novena printable + free St Michael card, shown
+          # after the Rosary/novena and before the closing intentions card while current (videos/closing.until, YYYYMMDD).
+          CL=""; if [ -f videos/closing.mp4 ] && [ "$(cat videos/closing.until 2>/dev/null || echo 0)" -ge "$(TZ=Asia/Singapore date +%Y%m%d)" ]; then CL=closing.mp4; echo "::notice::closing card (until $(cat videos/closing.until))"; fi
+          if [ -n "$C" ] || [ -n "$F" ] || [ -n "$NV" ] || [ -n "$CL" ]; then
             : > videos/today.txt
             [ -n "$C" ] && printf "file '%s'\n" "$C" >> videos/today.txt
             if [ -n "$F" ]; then
@@ -104,6 +107,7 @@ jobs:
               printf "file '%s'\n" "$N.mp4" >> videos/today.txt
             fi
             [ -n "$NV" ] && printf "file '%s'\n" "$NV" >> videos/today.txt
+            [ -n "$CL" ] && printf "file '%s'\n" "$CL" >> videos/today.txt
             [ -n "$C" ] && printf "file '%s'\n" "$C" >> videos/today.txt
             V=videos/today.txt; echo "CONCAT=1" >> $GITHUB_ENV
           fi

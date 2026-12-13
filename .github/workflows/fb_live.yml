@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "test (unpublished, admins only) | public (scheduled on the Page)"
+        description: "test (unpublished, admins only) | public (live on the Page) | announce (only create tomorrow's scheduled live)"
         default: "test"
       mset:
         description: "joyful | sorrowful | glorious | luminous | auto (by day of the week)"
@@ -59,7 +59,7 @@ jobs:
           if [ "${{ github.event_name }}" = "schedule" ] && { [ "$H" -gt 1955 ] || [ "$H" -lt 1600 ]; }; then
             echo "::notice::scheduled run at $H SGT is outside 16:00-19:55 - skipped"; echo "SKIP=1" >> $GITHUB_ENV; exit 0; fi
           [ -n "$TOKEN" ] || { echo "::error::secret FB_PAGE_TOKEN is not set"; exit 1; }
-          case "$MODE" in test|public) ;; *) echo "::error::mode must be test or public"; exit 1;; esac
+          case "$MODE" in test|public|announce) ;; *) echo "::error::mode must be test, public or announce"; exit 1;; esac
           if [ "$MSET" = "auto" ]; then
             case "$(TZ=Asia/Singapore date +%u)" in 1|6) MSET=joyful;; 2|5) MSET=sorrowful;; 3|7) MSET=glorious;; 4) MSET=luminous;; esac
             case "$(TZ=Asia/Singapore date +%m%d)" in 1225|0101) MSET=joyful;; esac
@@ -70,10 +70,10 @@ jobs:
           echo "::add-mask::$PT"; echo "PT=$PT" >> $GITHUB_ENV
           echo "::notice::$MODE | $MSET | start ${START:-now} | test minutes ${TEST_MIN:-0}"
       - uses: actions/checkout@v5
-        if: env.SKIP != '1'
+        if: env.SKIP != '1' && env.MODE != 'announce'
         with: {sparse-checkout: "videos/fb", lfs: false}
       - name: Get the videos
-        if: env.SKIP != '1'
+        if: env.SKIP != '1' && env.MODE != 'announce'
         run: |
           mkdir -p v && cat videos/fb/$MSET-vertical.mp4.part* > v/$MSET-vertical.mp4 \
             || { echo "::error::no vertical video for $MSET in videos/fb/"; exit 1; }
@@ -85,7 +85,7 @@ jobs:
           ffmpeg -hide_banner -loglevel error -f concat -safe 0 -i v/today.txt -c copy -movflags +faststart v/today.mp4
           echo "::notice::today.mp4 $(ffprobe -v error -show_entries format=duration -of csv=p=0 v/today.mp4) s"
       - name: Create the broadcast
-        if: env.SKIP != '1'
+        if: env.SKIP != '1' && env.MODE != 'announce'
         run: |
           T=$(TZ=Asia/Singapore date -d "${START:-now}" +%s)
           NAME=$(echo "$MSET" | sed 's/./\U&/')
@@ -94,12 +94,24 @@ jobs:
           DESC="Recorded pray-along Rosary with every prayer on screen. 8 PM Singapore / Manila · 7 AM New York · 1 PM Lagos · 3 PM Nairobi. Write a first name in the comments and we'll pray for them by name in tomorrow's Rosary. We never ask for money or DMs. 🙏"
           echo "TITLE=$TITLE" >> $GITHUB_ENV
           if [ "$MODE" = "public" ]; then
-            # 13 Dec 2026: SCHEDULED_UNPUBLISHED is refused for our app ("(#3) Application does not have the capability"),
-            # so public mode makes an UNPUBLISHED broadcast with the public title; LIVE_NOW (Stream step, 60 s in) publishes it
-            # to everyone (proven by accident on 10 Dec). No follower reminder until the scheduled-live capability is sorted.
-            R=$(curl -s -X POST "$G/$PAGE_ID/live_videos" -H "Authorization: Bearer $PT" -d status=UNPUBLISHED \
-                --data-urlencode "title=$TITLE" --data-urlencode "description=$DESC")
-            ID=$(echo "$R" | jq -r '.id // empty'); [ -n "$ID" ] || { echo "::error::$(echo "$R" | jq -c .error)"; exit 1; }
+            # 1) reuse today's scheduled broadcast if the previous night's run (or mode=announce) already made it
+            ID=$(curl -s -G "$G/$PAGE_ID/live_videos" --data-urlencode 'broadcast_status=["SCHEDULED_UNPUBLISHED"]' \
+                 -d fields=id,title -d limit=25 -H "Authorization: Bearer $PT" \
+                 | jq -r --arg t "$TITLE" '[.data[]? | select(.title == $t)][0].id // empty')
+            [ -n "$ID" ] && echo "::notice::reusing scheduled broadcast $ID"
+            # 2) else a scheduled broadcast the documented way (event_params.start_time; Facebook wants it >= 10 min ahead).
+            #    13 Dec 2026: the old planned_start_time form was refused with "(#3) Application does not have the capability".
+            if [ -z "$ID" ] && [ "$T" -gt $(( $(date +%s) + 660 )) ]; then
+              R=$(curl -s -X POST "$G/$PAGE_ID/live_videos" -H "Authorization: Bearer $PT" -d status=SCHEDULED_UNPUBLISHED \
+                  --data-urlencode "event_params={\"start_time\":$T}" --data-urlencode "title=$TITLE" --data-urlencode "description=$DESC")
+              ID=$(echo "$R" | jq -r '.id // empty'); [ -n "$ID" ] || echo "::warning::scheduled broadcast refused: $(echo "$R" | jq -c .error)"
+            fi
+            # 3) fallback (proven 13 Dec): an UNPUBLISHED broadcast with the public title; LIVE_NOW (Stream step) publishes it
+            if [ -z "$ID" ]; then
+              R=$(curl -s -X POST "$G/$PAGE_ID/live_videos" -H "Authorization: Bearer $PT" -d status=UNPUBLISHED \
+                  --data-urlencode "title=$TITLE" --data-urlencode "description=$DESC")
+              ID=$(echo "$R" | jq -r '.id // empty'); [ -n "$ID" ] || { echo "::error::$(echo "$R" | jq -c .error)"; exit 1; }
+            fi
           else
             R=$(curl -s -X POST "$G/$PAGE_ID/live_videos" -H "Authorization: Bearer $PT" -d status=UNPUBLISHED \
                 --data-urlencode "title=TEST (admins only) - $TITLE" --data-urlencode "description=$DESC")
@@ -110,26 +122,26 @@ jobs:
           echo "::add-mask::$URL"; echo "URL=$URL" >> $GITHUB_ENV; echo "ID=$ID" >> $GITHUB_ENV
           echo "::notice::broadcast $ID ($MODE)"
       - name: Pre-flight check
-        if: env.SKIP != '1'
+        if: env.SKIP != '1' && env.MODE != 'announce'
         run: |
           # council round 11: refuse to stream unless the broadcast is ours, still unpublished/scheduled as intended, and
           # carries the expected title. The End step closes the broadcast if this fails.
           B=$(curl -s "$G/$ID?fields=status,title,from" -H "Authorization: Bearer $PT")
           ST=$(echo "$B" | jq -r '.status // empty'); TI=$(echo "$B" | jq -r '.title // empty'); FR=$(echo "$B" | jq -r '.from.id // empty')
-          WANT=UNPUBLISHED; EXP="$TITLE"; [ "$MODE" = "test" ] && { WANT=UNPUBLISHED; EXP="TEST (admins only) - $TITLE"; }
+          EXP="$TITLE"; [ "$MODE" = "test" ] && EXP="TEST (admins only) - $TITLE"
           echo "status=$ST from=$FR title=$TI"
-          [ "$ST" = "$WANT" ] || { echo "::error::pre-flight: status $ST, expected $WANT"; exit 1; }
+          case "$MODE:$ST" in public:UNPUBLISHED|public:SCHEDULED_UNPUBLISHED|test:UNPUBLISHED) ;; *) echo "::error::pre-flight: status $ST not allowed in $MODE mode"; exit 1;; esac
           [ -z "$FR" ] || [ "$FR" = "$PAGE_ID" ] || { echo "::error::pre-flight: broadcast not owned by the Page ($FR)"; exit 1; }
           [ "$TI" = "$EXP" ] || { echo "::error::pre-flight: title mismatch"; exit 1; }
           echo "::notice::pre-flight OK ($MODE, $MSET)"
       - name: Wait for the start time
-        if: env.SKIP != '1' && env.START != ''
+        if: env.SKIP != '1' && env.START != '' && env.MODE != 'announce'
         run: |
           # stream data may arrive before the start (Facebook shows it as a preview); begin 60 s early so the start is clean
           T=$(( $(TZ=Asia/Singapore date -d "$START" +%s) - 60 )); N=$(date +%s)
           if [ "$T" -gt "$N" ]; then echo "::notice::waiting $((T-N)) s"; sleep $((T-N)); fi
       - name: Stream to Facebook
-        if: env.SKIP != '1'
+        if: env.SKIP != '1' && env.MODE != 'announce'
         run: |
           V=v/today.mp4; TOTAL=$(ffprobe -v error -i "$V" -show_entries format=duration -of csv=p=0); TOTAL=${TOTAL%.*}
           [ "${TEST_MIN:-0}" != "0" ] && TOTAL=$((TEST_MIN*60))
@@ -161,4 +173,27 @@ jobs:
             VID=$(curl -s "$G/$ID?fields=video" -H "Authorization: Bearer $PT" | jq -r '.video.id // empty')
             P=$(curl -s "$G/$VID?fields=published" -H "Authorization: Bearer $PT" | jq -r '.published')
             echo "test recording $VID published=$P"; [ "$P" != "true" ] || { echo "::error::the test recording is PUBLIC"; exit 1; }
+          fi
+      - name: Announce tomorrow's live
+        # Followers see "Scheduled live" with Remind me about 24 h ahead (Anil 13 Dec 2026: viewers need the prior notice).
+        # Runs after tonight's public stream, or alone with mode=announce. A refusal is a warning, never a failure.
+        if: always() && env.SKIP != '1' && (env.MODE == 'public' || env.MODE == 'announce')
+        run: |
+          D=$(TZ=Asia/Singapore date -d tomorrow +%F); T=$(TZ=Asia/Singapore date -d "$D 20:00" +%s)
+          case "$(TZ=Asia/Singapore date -d "$D" +%u)" in 1|6) M=joyful;; 2|5) M=sorrowful;; 3|7) M=glorious;; 4) M=luminous;; esac
+          case "$(TZ=Asia/Singapore date -d "$D" +%m%d)" in 1225|0101) M=joyful;; esac
+          NAME=$(echo "$M" | sed 's/./\U&/')
+          TI="Pray the Holy Rosary with us – 8 PM SGT (recorded pray-along) | The $NAME Mysteries"
+          DE="Recorded pray-along Rosary with every prayer on screen. 8 PM Singapore / Manila · 7 AM New York · 1 PM Lagos · 3 PM Nairobi. Write a first name in the comments and we'll pray for them by name in tomorrow's Rosary. We never ask for money or DMs. 🙏"
+          EX=$(curl -s -G "$G/$PAGE_ID/live_videos" --data-urlencode 'broadcast_status=["SCHEDULED_UNPUBLISHED"]' \
+               -d fields=id,title -d limit=25 -H "Authorization: Bearer $PT" | jq -r --arg t "$TI" '[.data[]? | select(.title == $t)][0].id // empty')
+          if [ -n "$EX" ]; then echo "::notice::tomorrow's scheduled live already exists: $EX"; exit 0; fi
+          R=$(curl -s -X POST "$G/$PAGE_ID/live_videos" -H "Authorization: Bearer $PT" -d status=SCHEDULED_UNPUBLISHED \
+              --data-urlencode "event_params={\"start_time\":$T}" --data-urlencode "title=$TI" --data-urlencode "description=$DE")
+          ID2=$(echo "$R" | jq -r '.id // empty')
+          if [ -n "$ID2" ]; then
+            curl -s "$G/$ID2?fields=status,title,permalink_url" -H "Authorization: Bearer $PT" | jq -c '{status,title,permalink_url}'
+            echo "::notice::scheduled live for $D 20:00 SGT: $ID2 ($M)"
+          else
+            echo "::warning::scheduled live for $D refused: $(echo "$R" | jq -c .error)"
           fi
